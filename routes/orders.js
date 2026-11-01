@@ -277,10 +277,26 @@ router.post('/', optionalAuth, async (req, res) => {
 });
 
 // @GET /api/orders/my
+// Includes guest orders placed with the account's email: checkout needs no
+// account, so a customer who orders first and signs up later would otherwise
+// find their list empty. Another account's orders never match (userId: null).
 router.get('/my', protect, async (req, res) => {
   try {
+    const email = String(req.user.email || '').trim().toLowerCase();
+    const mine = [{ userId: req.user.id }];
+    if (email) {
+      mine.push({
+        userId: null,
+        [Op.or]: [
+          sequelize.where(sequelize.literal('LOWER(TRIM(`Order`.`guestEmail`))'), email),
+          // A literal, not fn(): Sequelize escapes '$' in fn() string arguments to
+          // '$$' and only undoes that for bound queries, which this is not.
+          sequelize.where(sequelize.literal("LOWER(TRIM(JSON_UNQUOTE(JSON_EXTRACT(`Order`.`shippingAddress`, '$.email'))))"), email),
+        ],
+      });
+    }
     const orders = await Order.findAll({
-      where: { userId: req.user.id },
+      where: { [Op.or]: mine },
       order: [['createdAt', 'DESC']],
       include: [{
         model: OrderItem, as: 'items',
