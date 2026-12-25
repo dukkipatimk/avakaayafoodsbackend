@@ -8,6 +8,8 @@ test('admin Interakt simulation uses only a fixed sample and fixed recipient', a
   Object.assign(process.env, {
     JWT_SECRET: 'local-test', INTERAKT_API_KEY: 'fake', INTERAKT_TEST_PHONE: '+919876543210',
     RAZORPAY_KEY_SECRET: 'fake',
+    INTERAKT_TEMPLATE_NEW_ORDER: 'new_order_admin',
+    INTERAKT_TEMPLATE_ORDER_CONFIRMED: 'order_confirmed',
     PRIVATE_TEST_EMAIL: 'owner@example.com', PRIVATE_TEST_CODE: 'local-only-test-code',
   });
   const app = express();
@@ -75,13 +77,22 @@ test('admin Interakt simulation uses only a fixed sample and fixed recipient', a
     assert.equal((await request(kind === 'event' ? 'super_admin' : 'admin', { kind })).status, 200);
   }
   assert.equal(sent.length, 7);
-  const [teamOrderId, ...customer] = sent[1].template.bodyValues;
-  assert.match(teamOrderId, /^TEST-\d+$/);
-  assert.deepEqual(customer, ['Admin Test', '9876543210']);
+  for (const payload of sent.slice(0, 2)) {
+    assert.equal(payload.template.name, 'new_order_admin');
+    const [teamOrderId, ...customer] = payload.template.bodyValues;
+    assert.match(teamOrderId, /^TEST-\d+$/);
+    assert.deepEqual(customer, ['Admin Test', '9876543210']);
+  }
   for (const payload of sent) assert.equal(payload.phoneNumber, '9876543210');
-  assert.equal(sent[0].template.bodyValues[3], '₹100');
   assert.equal(sent[6].traits.amount, 100);
   assert.equal(sent[6].traits.isTest, true);
+  t.mock.method(require('./utils/whatsapp'), 'sendWhatsAppTemplate', async () => {
+    throw new Error("Number of Body's variable values (3) does not match the expected number of params (4)");
+  });
+  const mismatch = await request('admin', sample);
+  assert.equal(mismatch.status, 502);
+  assert.equal((await mismatch.json()).message,
+    'Interakt template new_order_admin expects 4 body values. The test sent 3.');
   process.env.INTERAKT_API_KEY = '';
   assert.equal((await request('admin', sample)).status, 503);
 });

@@ -75,13 +75,15 @@ module.exports = function privateTests(priceCart) {
       items: [{ name: 'Test item', variantWeight: '100 g', quantity: 1 }],
     };
     const templates = {
-      confirmed: () => wa.orderConfirmedTemplate(order),
+      // Older dashboards send "confirmed" for the default order test.
+      confirmed: () => wa.newOrderTemplate(order),
       team: () => wa.newOrderTemplate(order),
       shipped: () => wa.orderShippedTemplate(order),
       started: () => wa.checkoutStartedTemplate(lead),
       completed: () => wa.checkoutCompletedTemplate(lead, orderNumber),
       failed: () => wa.checkoutFailedTemplate(lead, 'Simulated failure'),
     };
+    let payload;
     try {
       if (kind === 'event') {
         await interaktRequest('/v1/public/track/events/', {
@@ -91,13 +93,20 @@ module.exports = function privateTests(priceCart) {
             paymentMethod: 'Test', itemCount: 1, items: 'Test item (100 g) x1', city: '', state: '', isTest: true },
         });
       } else if (Object.hasOwn(templates, kind)) {
-        await wa.sendWhatsAppTemplate({ phone, country: lead.country, ...templates[kind]() });
+        payload = templates[kind]();
+        await wa.sendWhatsAppTemplate({ phone, country: lead.country, ...payload });
       } else {
         return res.status(400).json({ message: 'Unknown test type.' });
       }
       res.json({ message: 'Interakt accepted the test. Check delivery in Interakt.' });
     } catch (err) {
       console.error('[Interakt test]', kind, err.message);
+      const mismatch = /number of body.*?expected number of params\s*\((\d+)\)/i.exec(err.message);
+      if (payload && mismatch) {
+        return res.status(502).json({
+          message: `Interakt template ${payload.template} expects ${mismatch[1]} body values. The test sent ${payload.bodyValues.length}.`,
+        });
+      }
       res.status(502).json({ message: 'Test could not be confirmed. Check Interakt and the server logs before retrying.' });
     }
   });
