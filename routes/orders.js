@@ -118,6 +118,7 @@ async function priceCart(items) {
 }
 
 const privateTests = require('./interaktTest');
+router.use('/alerts', require('./orderAlerts'));
 router.use('/interakt-test', protect, adminOnly, privateTests(priceCart));
 
 // @POST /api/orders — guest checkout allowed (optionalAuth). A logged-in user's
