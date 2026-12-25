@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { Order, OrderItem, OrderStatusHistory, LeadSession } = require('../models');
 const { optionalAuth } = require('../middleware/auth');
 const { sendEmail, orderConfirmationEmail } = require('../utils/email');
-const { sendWhatsAppTemplate, orderConfirmedTemplate, newOrderTemplate } = require('../utils/whatsapp');
+const { sendWhatsAppTemplate, orderConfirmedTemplate, newOrderTemplate, orderAlertPhones } = require('../utils/whatsapp');
 const { trackInteraktEvent } = require('../utils/interakt');
 const icici = require('../utils/icici');
 
@@ -23,7 +23,6 @@ async function notifyOrderPaid(orderId) {
     const customerPhone = addr.phone;
     // New-order emails go to ORDERS_EMAIL; falls back to ADMIN_EMAIL if unset.
     const adminEmail = process.env.ORDERS_EMAIL || process.env.ADMIN_EMAIL;
-    const adminPhone = process.env.ADMIN_PHONE;
 
     const subj = `Order Confirmed #${fullOrder.orderNumber}`;
     const html = orderConfirmationEmail(fullOrder);
@@ -35,9 +34,11 @@ async function notifyOrderPaid(orderId) {
       sendWhatsAppTemplate({ phone: customerPhone, country: addr.country, ...orderConfirmedTemplate(fullOrder) })
         .catch((e) => console.error('WhatsApp (customer) failed:', e.message));
     }
-    if (adminPhone) {
-      sendWhatsAppTemplate({ phone: adminPhone, country: 'India', ...newOrderTemplate(fullOrder) })
-        .catch((e) => console.error('WhatsApp (admin) failed:', e.message));
+    // "New order received" WhatsApp to everyone on the order-alert list (the backend team).
+    const alert = newOrderTemplate(fullOrder);
+    for (const phone of orderAlertPhones()) {
+      sendWhatsAppTemplate({ phone, country: 'India', ...alert })
+        .catch((e) => console.error(`WhatsApp (new-order alert to ${phone}) failed:`, e.message));
     }
 
     // Push an "Order Placed" event to Interakt for post-purchase campaigns.
@@ -140,13 +141,8 @@ router.post('/create-order', optionalAuth, async (req, res) => {
     }
 
     const rzp = getRazorpay();
-    if (!rzp) {
-      return res.json({
-        success: true,
-        order: { id: 'order_mock_' + Date.now(), amount: paise, currency },
-        keyId: 'rzp_test_mock',
-        mock:  true,
-      });
+    if (!rzp || !process.env.RAZORPAY_KEY_SECRET) {
+      return res.status(503).json({ success: false, message: 'Razorpay is unavailable.' });
     }
     // Carry the billing address (or shipping fallback) into the Razorpay notes
     // so it travels with the payment record.
@@ -178,14 +174,8 @@ router.post('/verify', optionalAuth, async (req, res) => {
       return res.status(400).json({ success: false, message: 'Missing required payment fields' });
     }
 
-    if (razorpay_order_id?.startsWith('order_mock_')) {
-      await Order.update(
-        { paymentStatus: 'paid', paymentId: 'mock_payment_' + Date.now(), orderStatus: 'confirmed' },
-        { where: { id: orderId } }
-      );
-      await OrderStatusHistory.create({ orderId, status: 'confirmed', note: 'Payment received (mock)' });
-      notifyOrderPaid(orderId);
-      return res.json({ success: true, message: 'Payment verified (mock mode)' });
+    if (!process.env.RAZORPAY_KEY_SECRET || String(razorpay_order_id).startsWith('order_mock_')) {
+      return res.status(400).json({ success: false, message: 'Payment verification unavailable.' });
     }
 
     const expected = crypto
@@ -219,8 +209,7 @@ router.post('/icici/initiate', optionalAuth, async (req, res) => {
   try {
     const { orderId } = req.body;
     if (!icici.configured()) {
-      return res.json({ success: true, mock: true, redirectUrl: `/order/success?orderId=${orderId}`,
-        message: 'ICICI gateway not configured. Using mock mode.' });
+      return res.status(503).json({ success: false, message: 'ICICI payments are unavailable.' });
     }
     const order = await Order.findByPk(orderId);
     if (!order) return res.status(404).json({ success: false, message: 'Order not found' });
@@ -364,7 +353,7 @@ router.post('/callback', async (req, res) => {
       return res.redirect(`${frontend}/checkout/failed?reason=${encodeURIComponent(error_description || error_code)}`);
     }
 
-    if (!razorpay_payment_id || !razorpay_order_id || !razorpay_signature) {
+    if (!process.env.RAZORPAY_KEY_SECRET || !razorpay_payment_id || !razorpay_order_id || !razorpay_signature) {
       return res.redirect(`${frontend}/checkout/failed?reason=missing_fields`);
     }
 

@@ -108,4 +108,4 @@ async function trackInteraktEvent({ phone, country, name, email, event, traits =
   }).catch((err) => console.error(`[INTERAKT] event "${event}" failed:`, err.message));
 }
 
-module.exports = { trackInteraktEvent };
+module.exports = { trackInteraktEvent, interaktRequest };

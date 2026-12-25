@@ -58,7 +58,9 @@ async function sendWhatsAppTemplate({ phone, country, template, languageCode = '
     template: {
       name: template,
       languageCode,
-      bodyValues: bodyValues.map((v) => String(v ?? '').trim() || '-'),
+      // WhatsApp rejects template variables containing new lines, tabs or more than
+      // four spaces in a row — flatten them so a multi-line address can't fail the send.
+      bodyValues: bodyValues.map((v) => String(v ?? '').replace(/\s*[\r\n\t]+\s*/g, ', ').replace(/ {4,}/g, ' ').trim() || '-'),
     },
   });
 
@@ -120,24 +122,24 @@ function orderConfirmedTemplate(order) {
   };
 }
 
-/**
- * Admin "new order" template payload.
- * Body variables: {{1}} order no, {{2}} customer, {{3}} phone, {{4}} items, {{5}} total, {{6}} deliver-to
- */
+// Interakt team alert: {{1}} order ID, {{2}} customer name, {{3}} customer phone.
 function newOrderTemplate(order) {
   const addr = order.shippingAddress || {};
-  const deliverTo = [addr.city, addr.state, addr.pincode].filter(Boolean).join(', ') || 'See order details';
   return {
     template: process.env.INTERAKT_TEMPLATE_NEW_ORDER || 'new_order_admin',
     bodyValues: [
-      `#${order.orderNumber || order.id}`,
-      addr.fullName || order.guestEmail || 'Guest',
+      order.orderNumber || order.id,
+      addr.fullName || 'Guest',
       addr.phone || 'N/A',
-      itemsSummary(order),
-      `${order.currency && order.currency !== 'INR' ? order.currency + ' ' : '₹'}${order.total}`,
-      deliverTo,
     ],
   };
+}
+
+// Who on the team gets the new-order WhatsApp: ORDER_ALERT_PHONES, else ADMIN_PHONE.
+// Either may list several numbers separated by commas (e.g. 919xxxxxxxxx,919yyyyyyyyy).
+function orderAlertPhones() {
+  return String(process.env.ORDER_ALERT_PHONES || process.env.ADMIN_PHONE || '')
+    .split(/[,;\s]+/).map((p) => p.trim()).filter(Boolean);
 }
 
 /**
@@ -211,6 +213,7 @@ module.exports = {
   sendWhatsAppTemplate,
   orderConfirmedTemplate,
   newOrderTemplate,
+  orderAlertPhones,
   orderShippedTemplate,
   checkoutStartedTemplate,
   checkoutCompletedTemplate,
